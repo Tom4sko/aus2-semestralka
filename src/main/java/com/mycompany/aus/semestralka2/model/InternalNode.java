@@ -1,4 +1,3 @@
-
 package com.mycompany.aus.semestralka2.model;
 
 public class InternalNode extends TrieNode {

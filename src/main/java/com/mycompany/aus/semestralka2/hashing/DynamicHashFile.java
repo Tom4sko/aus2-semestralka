@@ -135,9 +135,6 @@ public class DynamicHashFile {
         return depth;
     }
 
-    /**
-     * Nahradí pôvodný vrchol novým vrcholom.
-     */
     private void replaceNode(TrieNode oldNode, TrieNode newNode) {
         InternalNode parent = oldNode.getParent();
         newNode.setParent(parent);
