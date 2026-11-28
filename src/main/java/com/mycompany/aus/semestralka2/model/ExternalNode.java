@@ -1,25 +1,27 @@
 package com.mycompany.aus.semestralka2.model;
 
 public class ExternalNode extends TrieNode {
-    private Block block;
+    public static final int NO_BLOCK = -1;
+
+    private int blockIndex;
 
     public ExternalNode() {
-        this.block = null;
+        this.blockIndex = NO_BLOCK;
     }
 
-    public ExternalNode(Block block) {
-        this.block = block;
+    public ExternalNode(int blockIndex) {
+        this.blockIndex = blockIndex;
     }
 
-    public Block getBlock() {
-        return block;
+    public int getBlockIndex() {
+        return blockIndex;
     }
 
-    public void setBlock(Block block) {
-        this.block = block;
+    public void setBlockIndex(int blockIndex) {
+        this.blockIndex = blockIndex;
     }
 
     public boolean hasBlock() {
-        return block != null;
+        return blockIndex != NO_BLOCK;
     }
 }

@@ -3,97 +3,149 @@ package com.mycompany.aus.semestralka2.testing;
 
 import com.mycompany.aus.semestralka2.hashing.DynamicHashFile;
 import com.mycompany.aus.semestralka2.model.Record;
+import com.mycompany.aus.semestralka2.model.Serializer;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Random;
+public class HashTester<T> {
 
-public class HashTester {
-    private final DynamicHashFile file;
-    private final Map<Integer, String> expected;
-    private final List<Integer> insertedKeys;
-    private final Random random;
-    private int successfulInserts;
-    private int successfulFinds;
-    private int failedFinds;
+    private final String dataPath;
+    private final String triePath;
+    private final int blockCapacity;
+    private final Serializer<T> serializer;
 
-    public HashTester(int blockCapacity, long seed) {
-        this.file = new DynamicHashFile(blockCapacity);
-        this.expected = new HashMap<>();
-        this.insertedKeys = new ArrayList<>();
-        this.random = new Random(seed);
+    public HashTester(
+            String dataPath,
+            String triePath,
+            int blockCapacity,
+            Serializer<T> serializer
+    ) {
+        this.dataPath = dataPath;
+        this.triePath = triePath;
+        this.blockCapacity = blockCapacity;
+        this.serializer = serializer;
     }
 
-    public void runTests(int operationCount) {
-        System.out.println("========== HASH TESTER ==========");
-        System.out.println("Počet operácií: " + operationCount);
-        for (int i = 0; i < operationCount; i++) {
-            int operation = random.nextInt(100);
-            if (operation < 60) {
-                testInsert();
+    public void runMergeTest() {
+
+        System.out.println("\n======================================");
+        System.out.println("       TEST DELETE + MERGE");
+        System.out.println("======================================");
+
+        try (DynamicHashFile<T> file = new DynamicHashFile<>(
+                dataPath,
+                triePath,
+                blockCapacity,
+                serializer
+        )) {
+
+            // 1. VLOZENIE 20 ZAZNAMOV
+            System.out.println("\n========== INSERT 1-20 ==========");
+
+            for (int i = 1; i <= 20; i++) {
+                file.insert(i, generateData(i));
+            }
+
+            file.printFile();
+
+            // 2. VYMAZANIE ZAZNAMOV 1-7
+            System.out.println("\n========== DELETE 1-7 ==========");
+
+            for (int i = 1; i <= 7; i++) {
+                boolean deleted = file.delete(i);
+                System.out.println("Delete " + i + ": " + deleted);
+            }
+
+            System.out.println("\n========== STAV PO DELETE 1-7 ==========");
+            file.printFile();
+
+            // 3. VYMAZANIE ZAZNAMOV 8-15
+            System.out.println("\n========== DELETE 8-15 ==========");
+
+            for (int i = 8; i <= 15; i++) {
+                boolean deleted = file.delete(i);
+                System.out.println("Delete " + i + ": " + deleted);
+            }
+
+            System.out.println("\n========== STAV PO DELETE 8-15 ==========");
+            file.printFile();
+
+            // 4. KONTROLA FIND
+            System.out.println("\n========== KONTROLA FIND ==========");
+
+            checkRecords(file);
+
+            System.out.println("\n========== KONIEC TESTU ==========");
+
+        }
+
+        // 5. NACITANIE ZNOVU ZO SUBORU
+        System.out.println("\n========== TEST PO OPATOVNOM NACITANI ==========");
+
+        try (DynamicHashFile<T> file = DynamicHashFile.load(
+                dataPath,
+                triePath,
+                serializer
+        )) {
+
+            file.printFile();
+
+            checkRecords(file);
+        }
+
+        System.out.println("\n======================================");
+        System.out.println("          TEST DOKONCENY");
+        System.out.println("======================================");
+    }
+
+    private void checkRecords(DynamicHashFile<T> file) {
+
+        boolean allCorrect = true;
+
+        for (int i = 1; i <= 20; i++) {
+
+            Record<T> record = file.find(i);
+
+            if (i <= 15) {
+
+                if (record != null) {
+                    System.out.println("CHYBA: Zaznam " + i + " stale existuje!");
+                    allCorrect = false;
+                } else {
+                    System.out.println("OK: Zaznam " + i + " neexistuje.");
+                }
+
             } else {
-                testFind();
+
+                if (record == null) {
+                    System.out.println("CHYBA: Zaznam " + i + " sa stratil!");
+                    allCorrect = false;
+                } else {
+                    System.out.println("OK: Zaznam " + i + " existuje.");
+                }
             }
         }
-        printResults();
-        file.printFile();
-    }
 
-    private void testInsert() {
-        int key;
-        do {
-            key = random.nextInt();
-        } while (expected.containsKey(key));
-        String data = "Data_" + key;
-        file.insert(key, data);
-        expected.put(key, data);
-        insertedKeys.add(key);
-        successfulInserts++;
-    }
+        System.out.println();
 
-    private void testFind() {
-        int key;
-        if (!insertedKeys.isEmpty() && random.nextBoolean()) {
-            int index = random.nextInt(insertedKeys.size());
-            key = insertedKeys.get(index);
+        if (allCorrect) {
+            System.out.println("VSETKY KONTROLY PRESLI!");
         } else {
-            do {
-                key = random.nextInt();
-            } while (expected.containsKey(key));
-        }
-
-        Record actual = file.find(key);
-        String expectedData = expected.get(key);
-
-        if (expectedData == null) {
-            if (actual != null) {
-                throw new AssertionError(
-                        "Kľúč " + key + " nemal byť nájdený.");
-            }
-            failedFinds++;
-        } else {
-            if (actual == null || !actual.getData().equals(expectedData)) {
-                throw new AssertionError(
-                        "Nesprávny výsledok vyhľadávania pre kľúč " + key);
-            }
-            successfulFinds++;
+            System.out.println("TEST ZLYHAL!");
         }
     }
 
-    private void printResults() {
-        System.out.println("\n========== TEST RESULTS ==========");
-        System.out.println("Úspešné vloženia: " + successfulInserts);
-        System.out.println("Úspešné vyhľadania: " + successfulFinds);
-        System.out.println("Neúspešné vyhľadania: " + failedFinds);
-        System.out.println("Počet uložených záznamov: " + expected.size());
-        System.out.println("=================================");
-        System.out.println("Všetky testy prebehli úspešne.");
+    private T generateData(int key) {
+        return (T) ("Data_" + key);
     }
 
     public static void main(String[] args) {
-        HashTester tester = new HashTester(3, 42L);
-        tester.runTests(1000);
+
+        HashTester<String> tester = new HashTester<>(
+                "merge_test.bin",
+                "merge_test.trie",
+                128,
+                Serializer.string()
+        );
+
+        tester.runMergeTest();
     }
 }
