@@ -8,11 +8,11 @@ public class Main {
 
     public static void main(String[] args) {
 
-        HashTester<String> tester = new HashTester<>(
-                "merge_test.bin",
-                "merge_test.trie",
-                128,
-                Serializer.string()
+        HashTester<byte[]> tester = new HashTester<>(
+            "merge_test.bin",
+            "merge_test.trie",
+            128,
+            Serializer.byteArray()
         );
 
         tester.runMergeTest();

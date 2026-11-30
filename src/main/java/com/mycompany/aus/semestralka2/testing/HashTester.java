@@ -134,7 +134,19 @@ public class HashTester<T> {
     }
 
     private T generateData(int key) {
-        return (T) ("Data_" + key);
+        byte[] data = new byte[8];
+
+        data[0] = (byte) key;
+        data[1] = (byte) (key >> 8);
+        data[2] = (byte) (key >> 16);
+        data[3] = (byte) (key >> 24);
+
+        data[4] = (byte) 0xAA;
+        data[5] = (byte) 0xBB;
+        data[6] = (byte) 0xCC;
+        data[7] = (byte) 0xDD;
+
+        return (T) data;
     }
 
     public static void main(String[] args) {
