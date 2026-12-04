@@ -1,11 +1,10 @@
-
 package com.mycompany.aus.semestralka2.hashing;
 
+import com.mycompany.aus.semestralka2.model.BinaryData;
 import com.mycompany.aus.semestralka2.model.Block;
 import com.mycompany.aus.semestralka2.model.ExternalNode;
 import com.mycompany.aus.semestralka2.model.InternalNode;
 import com.mycompany.aus.semestralka2.model.Record;
-import com.mycompany.aus.semestralka2.model.Serializer;
 import com.mycompany.aus.semestralka2.model.TrieNode;
 
 import java.io.BufferedInputStream;
@@ -22,148 +21,136 @@ import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 
-public class DynamicHashFile<T> implements AutoCloseable {
-
+public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
+    private static final int HASH_LENGTH = Integer.SIZE;
+    private static final byte INTERNAL_NODE = 0;
+    private static final byte EXTERNAL_NODE = 1;
     private TrieNode root;
-
-    private final int blockCapacity;
-    private final HashFunction hashFunction;
+    private final int blockCapacity;   // veľkosť bloku v bajtoch (dopočítaná z blokovacieho faktora)
+    private final int blockFactor;     // max. počet záznamov v bloku
     private final BlockFile<T> blockFile;
     private final String triePath;
-    private final Serializer<T> serializer;
+    private final Supplier<T> factory;
 
-    public DynamicHashFile(
-            String dataPath,
-            String triePath,
-            int blockCapacity,
-            Serializer<T> serializer) {
-
-        this(
-                dataPath,
-                triePath,
-                blockCapacity,
-                new ExternalNode(),
-                true,
-                serializer);
+    // verejný konštruktor: blockFactor = počet záznamov v bloku
+    public DynamicHashFile(String dataPath, String triePath, int blockFactor, Supplier<T> factory) {
+        this(dataPath, triePath, computeBlockSize(blockFactor, factory),
+             new ExternalNode(), true, factory);
     }
 
-    private DynamicHashFile(
-            String dataPath,
-            String triePath,
-            int blockCapacity,
-            TrieNode root,
-            boolean createNew,
-            Serializer<T> serializer) {
-
-        if (blockCapacity <= Block.HEADER_SIZE) {
-            throw new IllegalArgumentException(
-                    "Kapacita bloku musí byť väčšia ako hlavička.");
-        }
-
+    // privátny konštruktor: blockCapacity v bajtoch (používa ho aj load)
+    private DynamicHashFile(String dataPath, String triePath, int blockCapacity,
+                            TrieNode root, boolean createNew, Supplier<T> factory) {
+        validateBlockCapacity(blockCapacity);
         this.blockCapacity = blockCapacity;
         this.triePath = triePath;
-        this.hashFunction = new HashFunction();
         this.root = root;
-        this.serializer = serializer;
-
-        this.blockFile = new BlockFile<>(
-                dataPath,
-                blockCapacity,
-                createNew,
-                serializer);
+        this.factory = factory;
+        this.blockFactor = Block.blockFactorFor(blockCapacity, recordSize(factory));
+        this.blockFile = new BlockFile<>(dataPath, blockCapacity, createNew, factory);
     }
 
-    public static <T> DynamicHashFile<T> load(
-            String dataPath,
-            String triePath,
-            Serializer<T> serializer) {
+    private static <T extends BinaryData> int recordSize(Supplier<T> factory) {
+        return Record.sizeFor(factory.get().getSizeInBytes());
+    }
 
-        try (DataInputStream in = new DataInputStream(
-                new BufferedInputStream(
-                        new FileInputStream(triePath)))) {
+    private static <T extends BinaryData> int computeBlockSize(int blockFactor, Supplier<T> factory) {
+        return Block.blockSizeFor(blockFactor, recordSize(factory));
+    }
 
-            int capacity = in.readInt();
-
-            Deque<InternalNode> pending = new ArrayDeque<>();
-            TrieNode root = null;
-
-            do {
-                TrieNode node;
-
-                if (in.readByte() == 0) {
-                    node = new InternalNode();
-                } else {
-                    node = new ExternalNode(in.readInt());
-                }
-
-                if (pending.isEmpty()) {
-                    root = node;
-                } else {
-                    InternalNode parent = pending.peek();
-
-                    if (parent.getLeft() == null) {
-                        parent.setLeft(node);
-                    } else {
-                        parent.setRight(node);
-                        pending.pop();
-                    }
-                }
-
-                if (node instanceof InternalNode) {
-                    pending.push((InternalNode) node);
-                }
-
-            } while (!pending.isEmpty());
-
-            return new DynamicHashFile<>(
-                    dataPath,
-                    triePath,
-                    capacity,
-                    root,
-                    false,
-                    serializer);
-
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+    private static void validateBlockCapacity(int blockCapacity) {
+        if (blockCapacity <= Block.HEADER_SIZE) {
+            throw new IllegalArgumentException("Kapacita bloku musí byť väčšia ako hlavička.");
         }
+    }
+
+    public int getBlockFactor() {
+        return blockFactor;
+    }
+
+    // load and save trie
+    public static <T extends BinaryData> DynamicHashFile<T> load(String dataPath, String triePath, Supplier<T> factory) {
+        try (DataInputStream input = new DataInputStream(
+            new BufferedInputStream(
+                    new FileInputStream(triePath)))) {
+            int blockCapacity = input.readInt();
+            TrieNode root = readTrie(input);
+
+            return new DynamicHashFile<>(dataPath, triePath, blockCapacity, root, false, factory);
+        } catch (IOException e) {throw new UncheckedIOException(e);}
+    }
+
+    private static TrieNode readTrie(DataInputStream input) throws IOException {
+        Deque<InternalNode> pending = new ArrayDeque<>();
+        TrieNode root = null;
+
+        do {
+            TrieNode node = readNode(input);
+            if (pending.isEmpty()) {
+                root = node;
+            } else {
+                attachNode(pending, node);
+            }
+
+            if (node instanceof InternalNode) {
+                pending.push((InternalNode) node);
+            }
+        } while (!pending.isEmpty());
+        return root;
+    }
+
+    private static TrieNode readNode(DataInputStream input) throws IOException {
+        byte nodeType = input.readByte();
+        if (nodeType == INTERNAL_NODE) {
+            return new InternalNode();
+        }
+
+        if (nodeType == EXTERNAL_NODE) {
+            return new ExternalNode(input.readInt());
+        }
+        throw new IOException("Neznámy typ uzla v Trie.");
+    }
+
+    private static void attachNode(Deque<InternalNode> pending, TrieNode node) {
+        InternalNode parent = pending.peek();
+
+        if (parent.getLeft() == null) {
+            parent.setLeft(node);
+            node.setParent(parent);
+            return;
+        }
+        parent.setRight(node);
+        node.setParent(parent);
+        pending.pop();
     }
 
     public void saveTrie() {
+        try (DataOutputStream output = new DataOutputStream(
+            new BufferedOutputStream(
+                new FileOutputStream(triePath)))) {
+            output.writeInt(blockCapacity);
+            writeTrie(output);
+        } catch (IOException e) {throw new UncheckedIOException(e);}
+    }
 
-        try (DataOutputStream out = new DataOutputStream(
-                new BufferedOutputStream(
-                        new FileOutputStream(triePath)))) {
+    private void writeTrie(DataOutputStream output) throws IOException {
+        Deque<TrieNode> stack = new ArrayDeque<>();
+        stack.push(root);
 
-            out.writeInt(blockCapacity);
-
-            Deque<TrieNode> stack = new ArrayDeque<>();
-            stack.push(root);
-
-            while (!stack.isEmpty()) {
-
-                TrieNode node = stack.pop();
-
-                if (node instanceof InternalNode) {
-
-                    InternalNode internal = (InternalNode) node;
-
-                    out.writeByte(0);
-
-                    stack.push(internal.getRight());
-                    stack.push(internal.getLeft());
-
-                } else {
-
-                    ExternalNode external = (ExternalNode) node;
-
-                    out.writeByte(1);
-                    out.writeInt(external.getBlockIndex());
-                }
+        while (!stack.isEmpty()) {
+            TrieNode node = stack.pop();
+            if (node instanceof InternalNode) {
+                InternalNode internal = (InternalNode) node;
+                output.writeByte(INTERNAL_NODE);
+                stack.push(internal.getRight());
+                stack.push(internal.getLeft());
+            } else {
+                ExternalNode external = (ExternalNode) node;
+                output.writeByte(EXTERNAL_NODE);
+                output.writeInt(external.getBlockIndex());
             }
-
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
         }
     }
 
@@ -173,151 +160,95 @@ public class DynamicHashFile<T> implements AutoCloseable {
         blockFile.close();
     }
 
-    private ExternalNode findLeaf(String hash) {
+    // key conversion
+    private String toBinary(int key) {
+        String binary = Integer.toBinaryString(key);
+        return "0".repeat(HASH_LENGTH - binary.length()) + binary;
+    }
 
+    private ExternalNode findLeaf(String binaryKey) {
         TrieNode current = root;
-
-        for (int i = 0; i < hash.length(); i++) {
-
+        for (int i = 0; i < binaryKey.length(); i++) {
             if (current instanceof ExternalNode) {
                 return (ExternalNode) current;
             }
 
             InternalNode internal = (InternalNode) current;
 
-            if (hash.charAt(i) == '0') {
+            if (binaryKey.charAt(i) == '0') {
                 current = internal.getLeft();
             } else {
                 current = internal.getRight();
             }
         }
-
         return (ExternalNode) current;
     }
 
-    // =====================================================
-    // INSERT
-    // =====================================================
-
+    // insert
     public void insert(int key, T data) {
-
         Record<T> newRecord = new Record<>(key, data);
-
-        if (newRecord.getSizeInBytes(serializer)
-                + Block.HEADER_SIZE > blockCapacity) {
-
-            throw new IllegalArgumentException(
-                    "Záznam je väčší ako kapacita dátového bloku.");
-        }
-
-        String hash = hashFunction.hash(key);
-        ExternalNode leaf = findLeaf(hash);
-
-        Block<T> block;
-
-        if (!leaf.hasBlock()) {
-
-            leaf.setBlockIndex(blockFile.allocateBlock());
-
-            block = new Block<>(
-                    blockCapacity,
-                    serializer);
-
-        } else {
-
-            block = blockFile.readBlock(
-                    leaf.getBlockIndex());
-        }
-
-        for (Record<T> record : block.getRecords()) {
-
-            if (record.getKey() == key) {
-                throw new IllegalArgumentException(
-                        "Záznam s kľúčom " + key + " už existuje.");
-            }
-        }
+        validateRecordSize(newRecord);
+        ExternalNode leaf = findLeaf(toBinary(key));
+        Block<T> block = readOrCreateBlock(leaf);
+        validateUniqueKey(block, key);
 
         if (block.canFit(newRecord)) {
-
             block.addRecord(newRecord);
             block.setDepth(getDepth(leaf));
-
-            blockFile.writeBlock(
-                    leaf.getBlockIndex(),
-                    block);
-
+            blockFile.writeBlock(leaf.getBlockIndex(), block);
             return;
         }
-
-        splitBlock(
-                leaf,
-                block.getRecords(),
-                newRecord);
+        splitBlock(leaf, block.getRecords(), newRecord);
     }
 
-    private void splitBlock(
-            ExternalNode leaf,
-            List<Record<T>> existing,
-            Record<T> newRecord) {
+    private void validateRecordSize(Record<T> record) {
+        if (record.getSizeInBytes() + Block.HEADER_SIZE > blockCapacity) {
+            throw new IllegalArgumentException("Záznam je väčší ako kapacita dátového bloku.");
+        }
+    }
 
-        List<Record<T>> records = new ArrayList<>(existing);
+    private Block<T> readOrCreateBlock(ExternalNode leaf) {
+        if (leaf.hasBlock()) {
+            return blockFile.readBlock(leaf.getBlockIndex());
+        }
+
+        leaf.setBlockIndex(blockFile.allocateBlock());
+        return new Block<>(blockCapacity, factory);
+    }
+
+    private void validateUniqueKey(Block<T> block, int key) {
+        for (Record<T> record : block.getRecords()) {
+            if (record.getKey() == key) {
+                throw new IllegalArgumentException("Záznam s kľúčom " + key + " už existuje.");
+            }
+        }
+    }
+
+    private void splitBlock(ExternalNode leaf, List<Record<T>> existingRecords, Record<T> newRecord) {
+        List<Record<T>> records = new ArrayList<>(existingRecords);
         records.add(newRecord);
-
         int depth = getDepth(leaf);
-        int maxDepth = hashFunction.hash(
-                newRecord.getKey()).length();
 
         while (true) {
-
-            if (depth >= maxDepth) {
+            if (depth >= HASH_LENGTH) {
                 throw new IllegalStateException(
-                        "Nie je možné rozdeliť blok: hash hodnoty sú rovnaké.");
+                        "Nie je možné rozdeliť blok: binárne kľúče sú rovnaké."
+                );
             }
-
             List<Record<T>> leftRecords = new ArrayList<>();
             List<Record<T>> rightRecords = new ArrayList<>();
-
-            for (Record<T> record : records) {
-
-                String hash = hashFunction.hash(
-                        record.getKey());
-
-                if (hash.charAt(depth) == '0') {
-                    leftRecords.add(record);
-                } else {
-                    rightRecords.add(record);
-                }
-            }
-
-            int freeIndex = leaf.getBlockIndex();
-
+            distributeRecords(records, depth, leftRecords, rightRecords);
+            int reusableBlockIndex = leaf.getBlockIndex();
             InternalNode internal = new InternalNode();
             replaceNode(leaf, internal);
-
             ExternalNode left = new ExternalNode();
             ExternalNode right = new ExternalNode();
-
             internal.setLeft(left);
             internal.setRight(right);
-
-            if (!leftRecords.isEmpty()) {
-
-                left.setBlockIndex(
-                        freeIndex != ExternalNode.NO_BLOCK
-                                ? freeIndex
-                                : blockFile.allocateBlock());
-
-                freeIndex = ExternalNode.NO_BLOCK;
-            }
-
-            if (!rightRecords.isEmpty()) {
-
-                right.setBlockIndex(
-                        freeIndex != ExternalNode.NO_BLOCK
-                                ? freeIndex
-                                : blockFile.allocateBlock());
-            }
-
+            left.setParent(internal);
+            right.setParent(internal);
+            reusableBlockIndex = assignBlock(left, leftRecords, reusableBlockIndex);
+            assignBlock(right, rightRecords, reusableBlockIndex);
             boolean leftFits = fitsInBlock(leftRecords);
             boolean rightFits = fitsInBlock(rightRecords);
 
@@ -340,271 +271,207 @@ public class DynamicHashFile<T> implements AutoCloseable {
                 leaf = right;
                 records = rightRecords;
             }
-
             depth++;
         }
     }
 
-    // =====================================================
-    // FIND
-    // =====================================================
+    private void distributeRecords(List<Record<T>> records, int depth, List<Record<T>> leftRecords, List<Record<T>> rightRecords) {
+        for (Record<T> record : records) {
+            String binaryKey = toBinary(record.getKey());
 
+            if (binaryKey.charAt(depth) == '0') {
+                leftRecords.add(record);
+            } else {
+                rightRecords.add(record);
+            }
+        }
+    }
+
+    private int assignBlock(ExternalNode leaf, List<Record<T>> records, int reusableBlockIndex) {
+        if (records.isEmpty()) {
+            return reusableBlockIndex;
+        }
+
+        if (reusableBlockIndex != ExternalNode.NO_BLOCK) {
+            leaf.setBlockIndex(reusableBlockIndex);
+            return ExternalNode.NO_BLOCK;
+        }
+        leaf.setBlockIndex(blockFile.allocateBlock());
+        return ExternalNode.NO_BLOCK;
+    }
+
+    // find
     public Record<T> find(int key) {
-
-        String hash = hashFunction.hash(key);
-        ExternalNode leaf = findLeaf(hash);
+        ExternalNode leaf = findLeaf(toBinary(key));
 
         if (!leaf.hasBlock()) {
             return null;
         }
 
-        Block<T> block = blockFile.readBlock(
-                leaf.getBlockIndex());
+        Block<T> block = blockFile.readBlock(leaf.getBlockIndex());
 
         for (Record<T> record : block.getRecords()) {
-
             if (record.getKey() == key) {
                 return record;
             }
         }
-
         return null;
     }
 
-    // =====================================================
-    // DELETE
-    // =====================================================
-
+    // delete
     public boolean delete(int key) {
-
-        String hash = hashFunction.hash(key);
-        ExternalNode leaf = findLeaf(hash);
-
+        ExternalNode leaf = findLeaf(toBinary(key));
         if (!leaf.hasBlock()) {
             return false;
         }
 
         int blockIndex = leaf.getBlockIndex();
-
         Block<T> block = blockFile.readBlock(blockIndex);
 
-        boolean removed = block.removeRecord(key);
-
-        if (!removed) {
+        if (!block.removeRecord(key)) {
             return false;
         }
 
         if (block.isEmpty()) {
-
-            // Odstránime odkaz na blok z Trie.
             leaf.setBlockIndex(ExternalNode.NO_BLOCK);
-
-            // Uvoľníme dátový blok.
             blockFile.deleteBlock(blockIndex);
-
         } else {
-
-            // Blok stále obsahuje záznamy.
             blockFile.writeBlock(blockIndex, block);
         }
-
-        // Po každom úspešnom mazaní skúsime merge.
         mergeUpwards(leaf);
-
-        // Uložíme upravenú Trie.
         saveTrie();
-
         return true;
     }
 
-    // =====================================================
-    // MERGE
-    // =====================================================
-
+    // merge
     private void mergeUpwards(ExternalNode leaf) {
-
         TrieNode current = leaf;
 
         while (current.getParent() != null) {
-
             InternalNode parent = current.getParent();
+            TrieNode sibling = getSibling(parent, current);
 
-            // Nájdeme druhého potomka rodiča.
-            TrieNode sibling;
-
-            if (parent.getLeft() == current) {
-                sibling = parent.getRight();
-            } else {
-                sibling = parent.getLeft();
-            }
-
-            // Merge je možný iba medzi dvoma externými uzlami.
             if (!(sibling instanceof ExternalNode)) {
                 return;
             }
 
             ExternalNode currentLeaf = (ExternalNode) current;
             ExternalNode siblingLeaf = (ExternalNode) sibling;
+            List<Record<T>> mergedRecords = readRecords(currentLeaf, siblingLeaf);
 
-            List<Record<T>> mergedRecords = new ArrayList<>();
-
-            int currentBlockIndex = currentLeaf.getBlockIndex();
-            int siblingBlockIndex = siblingLeaf.getBlockIndex();
-
-            // Pridáme záznamy z aktuálneho bloku.
-            if (currentLeaf.hasBlock()) {
-
-                Block<T> currentBlock =
-                        blockFile.readBlock(currentBlockIndex);
-
-                mergedRecords.addAll(currentBlock.getRecords());
-            }
-
-            // Pridáme záznamy zo súrodeneckého bloku.
-            if (siblingLeaf.hasBlock()) {
-
-                if (currentBlockIndex == siblingBlockIndex) {
-                    return;
-                }
-
-                Block<T> siblingBlock =
-                        blockFile.readBlock(siblingBlockIndex);
-
-                mergedRecords.addAll(siblingBlock.getRecords());
-            }
-
-            // Ak sa všetky záznamy nezmestia,
-            // zlúčenie nie je možné.
-            if (!fitsInBlock(mergedRecords)) {
+            if (mergedRecords == null || !fitsInBlock(mergedRecords)) {
                 return;
             }
 
-            // Zapamätáme si hĺbku rodiča.
-            int mergedDepth = getDepth(parent);
+            int keptBlockIndex = getKeptBlockIndex(currentLeaf, siblingLeaf);
+            writeMergedBlock(mergedRecords, keptBlockIndex, getDepth(parent));
 
-            // Vyberieme blok, ktorý zostane.
-            int keptBlockIndex = ExternalNode.NO_BLOCK;
-
-            if (currentLeaf.hasBlock()) {
-                keptBlockIndex = currentBlockIndex;
-            } else if (siblingLeaf.hasBlock()) {
-                keptBlockIndex = siblingBlockIndex;
-            }
-
-            // Zapíšeme zlúčené záznamy do ponechaného bloku.
-            if (keptBlockIndex != ExternalNode.NO_BLOCK) {
-
-                Block<T> mergedBlock = new Block<>(
-                        blockCapacity,
-                        serializer);
-
-                mergedBlock.setDepth(mergedDepth);
-
-                for (Record<T> record : mergedRecords) {
-                    mergedBlock.addRecord(record);
-                }
-
-                blockFile.writeBlock(
-                        keptBlockIndex,
-                        mergedBlock);
-            }
-
-            // Vytvoríme nový externý uzol.
-            ExternalNode mergedLeaf =
-                    new ExternalNode(keptBlockIndex);
-
-            // Nahradíme rodiča zlúčeným listom.
+            ExternalNode mergedLeaf = new ExternalNode(keptBlockIndex);
             replaceNode(parent, mergedLeaf);
-
-            // Uvoľníme druhý blok, ak existoval.
-            if (currentLeaf.hasBlock()
-                    && currentBlockIndex != keptBlockIndex) {
-
-                blockFile.deleteBlock(currentBlockIndex);
-            }
-
-            if (siblingLeaf.hasBlock()
-                    && siblingBlockIndex != keptBlockIndex) {
-
-                blockFile.deleteBlock(siblingBlockIndex);
-            }
-
-            // Pokračujeme o úroveň vyššie.
+            releaseUnusedBlocks(
+                    currentLeaf,
+                    siblingLeaf,
+                    keptBlockIndex
+            );
             current = mergedLeaf;
         }
     }
 
-    // =====================================================
-    // BLOCK OPERATIONS
-    // =====================================================
+    private TrieNode getSibling(InternalNode parent, TrieNode node) {
+        return parent.getLeft() == node
+                ? parent.getRight()
+                : parent.getLeft();
+    }
 
+    private List<Record<T>> readRecords(ExternalNode first, ExternalNode second) {
+        List<Record<T>> records = new ArrayList<>();
+
+        if (first.hasBlock()) {
+            Block<T> block = blockFile.readBlock(first.getBlockIndex());
+            records.addAll(block.getRecords());
+        }
+
+        if (second.hasBlock()) {
+            if (first.getBlockIndex() == second.getBlockIndex()) {
+                return null;
+            }
+
+            Block<T> block = blockFile.readBlock(second.getBlockIndex());
+            records.addAll(block.getRecords());
+        }
+        return records;
+    }
+
+    private int getKeptBlockIndex(ExternalNode first, ExternalNode second) {
+        if (first.hasBlock()) {
+            return first.getBlockIndex();
+        }
+
+        if (second.hasBlock()) {
+            return second.getBlockIndex();
+        }
+        return ExternalNode.NO_BLOCK;
+    }
+
+    private void writeMergedBlock(List<Record<T>> records, int blockIndex, int depth) {
+        if (blockIndex == ExternalNode.NO_BLOCK) {
+            return;
+        }
+        Block<T> mergedBlock = new Block<>(blockCapacity, factory);
+        mergedBlock.setDepth(depth);
+        for (Record<T> record : records) {
+            mergedBlock.addRecord(record);
+        }
+        blockFile.writeBlock(blockIndex, mergedBlock);
+    }
+
+    private void releaseUnusedBlocks(ExternalNode first, ExternalNode second, int keptBlockIndex) {
+        if (first.hasBlock() && first.getBlockIndex() != keptBlockIndex) {
+            blockFile.deleteBlock(first.getBlockIndex());
+        }
+
+        if (second.hasBlock() && second.getBlockIndex() != keptBlockIndex) {
+            blockFile.deleteBlock(second.getBlockIndex());
+        }
+    }
+
+    // block operations
     private boolean fitsInBlock(List<Record<T>> records) {
-
-        Block<T> block = new Block<>(
-                blockCapacity,
-                serializer);
-
+        Block<T> block = new Block<>(blockCapacity, factory);
         return block.canFitAll(records);
     }
 
-    private void writeLeaf(
-            ExternalNode node,
-            List<Record<T>> records,
-            int depth) {
-
-        Block<T> block = new Block<>(
-                blockCapacity,
-                serializer);
-
+    private void writeLeaf(ExternalNode leaf, List<Record<T>> records, int depth) {
+        Block<T> block = new Block<>(blockCapacity, factory);
         block.setDepth(depth);
-
         for (Record<T> record : records) {
             block.addRecord(record);
         }
-
-        blockFile.writeBlock(
-                node.getBlockIndex(),
-                block);
+        blockFile.writeBlock(leaf.getBlockIndex(), block);
     }
 
     private int getDepth(TrieNode node) {
-
         int depth = 0;
-
         while (node.getParent() != null) {
             depth++;
             node = node.getParent();
         }
-
         return depth;
     }
 
-    private void replaceNode(
-            TrieNode oldNode,
-            TrieNode newNode) {
-
+    private void replaceNode(TrieNode oldNode, TrieNode newNode) {
         InternalNode parent = oldNode.getParent();
-
         newNode.setParent(parent);
-
         if (parent == null) {
-
             root = newNode;
-
         } else if (parent.getLeft() == oldNode) {
-
             parent.setLeft(newNode);
-
         } else {
-
             parent.setRight(newNode);
         }
     }
 
-    // =====================================================
-    // STATISTICS
-    // =====================================================
-
+    // stats
     public long getReadCount() {
         return blockFile.getReadCount();
     }
@@ -621,93 +488,63 @@ public class DynamicHashFile<T> implements AutoCloseable {
         return blockFile.getFreeBlockCount();
     }
 
-    // =====================================================
-    // PRINT
-    // =====================================================
-
+    // print
     public void printFile() {
-
-        System.out.println(
-                "\n========== DYNAMIC HASH FILE ==========");
-
-        System.out.println(
-                "Veľkosť bloku: " + blockCapacity + " B");
-
+        System.out.println("\n========== DYNAMIC HASH FILE ==========");
+        System.out.println("Block factor: " + blockFactor + ", block size: " + blockCapacity + " B");
         Deque<TrieNode> stack = new ArrayDeque<>();
-        stack.push(root);
-
         Set<Integer> printedBlocks = new HashSet<>();
-
+        stack.push(root);
         int occupiedBlockCount = 0;
 
         while (!stack.isEmpty()) {
-
             TrieNode current = stack.pop();
 
             if (current instanceof InternalNode) {
-
                 InternalNode internal = (InternalNode) current;
 
-                if (internal.getRight() != null) {
-                    stack.push(internal.getRight());
-                }
-
-                if (internal.getLeft() != null) {
-                    stack.push(internal.getLeft());
-                }
-
-            } else {
-
-                ExternalNode external = (ExternalNode) current;
-
-                if (!external.hasBlock()) {
-                    continue;
-                }
-
-                int blockIndex = external.getBlockIndex();
-
-                if (!printedBlocks.add(blockIndex)) {
-                    continue;
-                }
-
-                Block<T> block = blockFile.readBlock(blockIndex);
-
-                System.out.println(
-                        "\n---------- BLOK " + blockIndex + " ----------");
-
-                System.out.println(
-                        "Kapacita: " + block.getCapacity() + " B");
-
-                System.out.println(
-                        "Použité bajty: " + block.getUsedBytes());
-
-                System.out.println(
-                        "Voľné bajty: " + block.getFreeBytes());
-
-                System.out.println(
-                        "Počet záznamov: " + block.getRecordCount());
-
-                for (Record<T> record : block.getRecords()) {
-                    System.out.println("  " + record);
-                }
-
-                occupiedBlockCount++;
+                stack.push(internal.getRight());
+                stack.push(internal.getLeft());
+                continue;
             }
+
+            ExternalNode external = (ExternalNode) current;
+
+            if (!external.hasBlock()) {
+                continue;
+            }
+
+            int blockIndex = external.getBlockIndex();
+
+            if (!printedBlocks.add(blockIndex)) {
+                continue;
+            }
+            printBlock(blockIndex);
+            occupiedBlockCount++;
+        }
+        printBlockStatistics(occupiedBlockCount);
+    }
+
+    private void printBlock(int blockIndex) {
+        Block<T> block = blockFile.readBlock(blockIndex);
+
+        List<String> keys = new ArrayList<>();
+        for (Record<T> record : block.getRecords()) {
+            keys.add("KEY-" + record.getKey());
         }
 
+        System.out.println("\nBlock #" + blockIndex
+                + " (offset " + blockFile.getBlockOffset(blockIndex) + " B)");
+        System.out.println("  Valid records: " + block.getRecordCount() + "/" + blockFactor);
+        System.out.println("  Prefix length: " + block.getDepth());
+        System.out.println("  Records:       [" + String.join(", ", keys) + "]");
+    }
+
+    private void printBlockStatistics(int occupiedBlockCount) {
         System.out.println("\n=======================================");
-
-        System.out.println(
-                "Obsadené bloky: " + occupiedBlockCount);
-
-        System.out.println(
-                "Všetky blokové pozície: "
-                + blockFile.getBlockCount());
-
-        System.out.println(
-                "Voľné bloky: "
-                + blockFile.getFreeBlockCount());
-
+        System.out.println("Occupied blocks: " + occupiedBlockCount);
+        System.out.println("All block positions: " + blockFile.getBlockCount());
+        System.out.println("Free blocks: " + blockFile.getFreeBlockCount());
         System.out.println("=======================================");
     }
 }

@@ -5,7 +5,6 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 
 public class Metadata {
-
     private final int blockSize;
     private int blockCount;
     private final Deque<Integer> freeBlocks;
@@ -14,11 +13,7 @@ public class Metadata {
         this(blockSize, 0, new ArrayDeque<>());
     }
 
-    public Metadata(
-            int blockSize,
-            int blockCount,
-            Deque<Integer> freeBlocks) {
-
+    public Metadata(int blockSize, int blockCount, Deque<Integer> freeBlocks) {
         this.blockSize = blockSize;
         this.blockCount = blockCount;
         this.freeBlocks = new ArrayDeque<>(freeBlocks);
@@ -56,10 +51,8 @@ public class Metadata {
 
     public int takeFreeBlock() {
         if (freeBlocks.isEmpty()) {
-            throw new IllegalStateException(
-                    "Nie sú dostupné žiadne voľné bloky.");
+            throw new IllegalStateException("Nie sú dostupné žiadne voľné bloky.");
         }
-
         return freeBlocks.pop();
     }
 
