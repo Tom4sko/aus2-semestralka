@@ -1,3 +1,4 @@
+
 package com.mycompany.aus.semestralka2.hashing;
 
 import com.mycompany.aus.semestralka2.model.BinaryData;
@@ -28,35 +29,43 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
     private static final byte INTERNAL_NODE = 0;
     private static final byte EXTERNAL_NODE = 1;
     private TrieNode root;
-    private final int blockCapacity;   // veľkosť bloku v bajtoch (dopočítaná z blokovacieho faktora)
-    private final int blockFactor;     // max. počet záznamov v bloku
+    private final int blockCapacity;
+    private final int blockFactor;
     private final BlockFile<T> blockFile;
     private final String triePath;
     private final Supplier<T> factory;
 
-    // verejný konštruktor: blockFactor = počet záznamov v bloku
     public DynamicHashFile(String dataPath, String triePath, int blockFactor, Supplier<T> factory) {
         this(dataPath, triePath, computeBlockSize(blockFactor, factory),
-             new ExternalNode(), true, factory);
+            new ExternalNode(),
+            true,
+            factory
+        );
     }
 
-    // privátny konštruktor: blockCapacity v bajtoch (používa ho aj load)
-    private DynamicHashFile(String dataPath, String triePath, int blockCapacity,
-                            TrieNode root, boolean createNew, Supplier<T> factory) {
+    private DynamicHashFile(String dataPath, String triePath, int blockCapacity, TrieNode root, boolean createNew, Supplier<T> factory) {
         validateBlockCapacity(blockCapacity);
         this.blockCapacity = blockCapacity;
+        this.blockFactor = Block.blockFactorFor(blockCapacity, recordSize(factory));
         this.triePath = triePath;
         this.root = root;
         this.factory = factory;
-        this.blockFactor = Block.blockFactorFor(blockCapacity, recordSize(factory));
         this.blockFile = new BlockFile<>(dataPath, blockCapacity, createNew, factory);
     }
 
     private static <T extends BinaryData> int recordSize(Supplier<T> factory) {
-        return Record.sizeFor(factory.get().getSizeInBytes());
+        T sample = factory.get();
+        if (sample == null) {
+            throw new IllegalArgumentException("Factory vrátila null.");
+        }
+        return sample.getSizeInBytes();
     }
 
-    private static <T extends BinaryData> int computeBlockSize(int blockFactor, Supplier<T> factory) {
+    private static <T extends BinaryData> int computeBlockSize(int blockFactor, Supplier<T> factory
+    ) {
+        if (blockFactor <= 0) {
+            throw new IllegalArgumentException("Blokovací faktor musí byť kladný.");
+        }
         return Block.blockSizeFor(blockFactor, recordSize(factory));
     }
 
@@ -70,16 +79,16 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
         return blockFactor;
     }
 
-    // load and save trie
     public static <T extends BinaryData> DynamicHashFile<T> load(String dataPath, String triePath, Supplier<T> factory) {
         try (DataInputStream input = new DataInputStream(
-            new BufferedInputStream(
-                    new FileInputStream(triePath)))) {
+            new BufferedInputStream(new FileInputStream(triePath))
+        )) {
             int blockCapacity = input.readInt();
             TrieNode root = readTrie(input);
-
             return new DynamicHashFile<>(dataPath, triePath, blockCapacity, root, false, factory);
-        } catch (IOException e) {throw new UncheckedIOException(e);}
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private static TrieNode readTrie(DataInputStream input) throws IOException {
@@ -103,6 +112,7 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
 
     private static TrieNode readNode(DataInputStream input) throws IOException {
         byte nodeType = input.readByte();
+
         if (nodeType == INTERNAL_NODE) {
             return new InternalNode();
         }
@@ -115,7 +125,6 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
 
     private static void attachNode(Deque<InternalNode> pending, TrieNode node) {
         InternalNode parent = pending.peek();
-
         if (parent.getLeft() == null) {
             parent.setLeft(node);
             node.setParent(parent);
@@ -128,17 +137,18 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
 
     public void saveTrie() {
         try (DataOutputStream output = new DataOutputStream(
-            new BufferedOutputStream(
-                new FileOutputStream(triePath)))) {
+                new BufferedOutputStream(new FileOutputStream(triePath))
+        )) {
             output.writeInt(blockCapacity);
             writeTrie(output);
-        } catch (IOException e) {throw new UncheckedIOException(e);}
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     private void writeTrie(DataOutputStream output) throws IOException {
         Deque<TrieNode> stack = new ArrayDeque<>();
         stack.push(root);
-
         while (!stack.isEmpty()) {
             TrieNode node = stack.pop();
             if (node instanceof InternalNode) {
@@ -160,7 +170,6 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
         blockFile.close();
     }
 
-    // key conversion
     private String toBinary(int key) {
         String binary = Integer.toBinaryString(key);
         return "0".repeat(HASH_LENGTH - binary.length()) + binary;
@@ -172,9 +181,7 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
             if (current instanceof ExternalNode) {
                 return (ExternalNode) current;
             }
-
             InternalNode internal = (InternalNode) current;
-
             if (binaryKey.charAt(i) == '0') {
                 current = internal.getLeft();
             } else {
@@ -185,12 +192,17 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
     }
 
     // insert
-    public void insert(int key, T data) {
-        Record<T> newRecord = new Record<>(key, data);
+    public void insert(T key) {
+        if (key == null) {
+            throw new IllegalArgumentException("Kľúč nesmie byť null.");
+        }
+
+        Record<T> newRecord = new Record<>(key);
         validateRecordSize(newRecord);
-        ExternalNode leaf = findLeaf(toBinary(key));
+        int hashKey = key.getKey();
+        ExternalNode leaf = findLeaf(toBinary(hashKey));
         Block<T> block = readOrCreateBlock(leaf);
-        validateUniqueKey(block, key);
+        validateUniqueKey(block, hashKey);
 
         if (block.canFit(newRecord)) {
             block.addRecord(newRecord);
@@ -211,19 +223,19 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
         if (leaf.hasBlock()) {
             return blockFile.readBlock(leaf.getBlockIndex());
         }
-
         leaf.setBlockIndex(blockFile.allocateBlock());
         return new Block<>(blockCapacity, factory);
     }
 
     private void validateUniqueKey(Block<T> block, int key) {
         for (Record<T> record : block.getRecords()) {
-            if (record.getKey() == key) {
+            if (record.getKey().getKey() == key) {
                 throw new IllegalArgumentException("Záznam s kľúčom " + key + " už existuje.");
             }
         }
     }
 
+    // Split
     private void splitBlock(ExternalNode leaf, List<Record<T>> existingRecords, Record<T> newRecord) {
         List<Record<T>> records = new ArrayList<>(existingRecords);
         records.add(newRecord);
@@ -231,10 +243,9 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
 
         while (true) {
             if (depth >= HASH_LENGTH) {
-                throw new IllegalStateException(
-                        "Nie je možné rozdeliť blok: binárne kľúče sú rovnaké."
-                );
+                throw new IllegalStateException("Nie je možné rozdeliť blok: binárne kľúče sú rovnaké.");
             }
+
             List<Record<T>> leftRecords = new ArrayList<>();
             List<Record<T>> rightRecords = new ArrayList<>();
             distributeRecords(records, depth, leftRecords, rightRecords);
@@ -247,7 +258,12 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
             internal.setRight(right);
             left.setParent(internal);
             right.setParent(internal);
-            reusableBlockIndex = assignBlock(left, leftRecords, reusableBlockIndex);
+
+            reusableBlockIndex = assignBlock(
+                    left,
+                    leftRecords,
+                    reusableBlockIndex
+            );
             assignBlock(right, rightRecords, reusableBlockIndex);
             boolean leftFits = fitsInBlock(leftRecords);
             boolean rightFits = fitsInBlock(rightRecords);
@@ -277,7 +293,7 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
 
     private void distributeRecords(List<Record<T>> records, int depth, List<Record<T>> leftRecords, List<Record<T>> rightRecords) {
         for (Record<T> record : records) {
-            String binaryKey = toBinary(record.getKey());
+            String binaryKey = toBinary(record.getKey().getKey());
 
             if (binaryKey.charAt(depth) == '0') {
                 leftRecords.add(record);
@@ -287,7 +303,8 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
         }
     }
 
-    private int assignBlock(ExternalNode leaf, List<Record<T>> records, int reusableBlockIndex) {
+    private int assignBlock(ExternalNode leaf, List<Record<T>> records, int reusableBlockIndex
+    ) {
         if (records.isEmpty()) {
             return reusableBlockIndex;
         }
@@ -296,6 +313,7 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
             leaf.setBlockIndex(reusableBlockIndex);
             return ExternalNode.NO_BLOCK;
         }
+
         leaf.setBlockIndex(blockFile.allocateBlock());
         return ExternalNode.NO_BLOCK;
     }
@@ -311,7 +329,7 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
         Block<T> block = blockFile.readBlock(leaf.getBlockIndex());
 
         for (Record<T> record : block.getRecords()) {
-            if (record.getKey() == key) {
+            if (record.getKey().getKey() == key) {
                 return record;
             }
         }
@@ -321,10 +339,10 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
     // delete
     public boolean delete(int key) {
         ExternalNode leaf = findLeaf(toBinary(key));
+
         if (!leaf.hasBlock()) {
             return false;
         }
-
         int blockIndex = leaf.getBlockIndex();
         Block<T> block = blockFile.readBlock(blockIndex);
 
@@ -338,6 +356,7 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
         } else {
             blockFile.writeBlock(blockIndex, block);
         }
+
         mergeUpwards(leaf);
         saveTrie();
         return true;
@@ -365,22 +384,15 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
 
             int keptBlockIndex = getKeptBlockIndex(currentLeaf, siblingLeaf);
             writeMergedBlock(mergedRecords, keptBlockIndex, getDepth(parent));
-
             ExternalNode mergedLeaf = new ExternalNode(keptBlockIndex);
             replaceNode(parent, mergedLeaf);
-            releaseUnusedBlocks(
-                    currentLeaf,
-                    siblingLeaf,
-                    keptBlockIndex
-            );
+            releaseUnusedBlocks(currentLeaf, siblingLeaf, keptBlockIndex);
             current = mergedLeaf;
         }
     }
 
     private TrieNode getSibling(InternalNode parent, TrieNode node) {
-        return parent.getLeft() == node
-                ? parent.getRight()
-                : parent.getLeft();
+        return parent.getLeft() == node ? parent.getRight() : parent.getLeft();
     }
 
     private List<Record<T>> readRecords(ExternalNode first, ExternalNode second) {
@@ -395,7 +407,6 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
             if (first.getBlockIndex() == second.getBlockIndex()) {
                 return null;
             }
-
             Block<T> block = blockFile.readBlock(second.getBlockIndex());
             records.addAll(block.getRecords());
         }
@@ -417,8 +428,10 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
         if (blockIndex == ExternalNode.NO_BLOCK) {
             return;
         }
+
         Block<T> mergedBlock = new Block<>(blockCapacity, factory);
         mergedBlock.setDepth(depth);
+
         for (Record<T> record : records) {
             mergedBlock.addRecord(record);
         }
@@ -444,9 +457,11 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
     private void writeLeaf(ExternalNode leaf, List<Record<T>> records, int depth) {
         Block<T> block = new Block<>(blockCapacity, factory);
         block.setDepth(depth);
+
         for (Record<T> record : records) {
             block.addRecord(record);
         }
+
         blockFile.writeBlock(leaf.getBlockIndex(), block);
     }
 
@@ -462,6 +477,7 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
     private void replaceNode(TrieNode oldNode, TrieNode newNode) {
         InternalNode parent = oldNode.getParent();
         newNode.setParent(parent);
+
         if (parent == null) {
             root = newNode;
         } else if (parent.getLeft() == oldNode) {
@@ -471,7 +487,7 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
         }
     }
 
-    // stats
+    // statistics
     public long getReadCount() {
         return blockFile.getReadCount();
     }
@@ -502,23 +518,21 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
 
             if (current instanceof InternalNode) {
                 InternalNode internal = (InternalNode) current;
-
                 stack.push(internal.getRight());
                 stack.push(internal.getLeft());
                 continue;
             }
 
             ExternalNode external = (ExternalNode) current;
-
             if (!external.hasBlock()) {
                 continue;
             }
 
             int blockIndex = external.getBlockIndex();
-
             if (!printedBlocks.add(blockIndex)) {
                 continue;
             }
+
             printBlock(blockIndex);
             occupiedBlockCount++;
         }
@@ -527,17 +541,19 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
 
     private void printBlock(int blockIndex) {
         Block<T> block = blockFile.readBlock(blockIndex);
-
         List<String> keys = new ArrayList<>();
+
         for (Record<T> record : block.getRecords()) {
-            keys.add("KEY-" + record.getKey());
+            keys.add("KEY-" + record.getKey().getKey());
         }
 
-        System.out.println("\nBlock #" + blockIndex
-                + " (offset " + blockFile.getBlockOffset(blockIndex) + " B)");
-        System.out.println("  Valid records: " + block.getRecordCount() + "/" + blockFactor);
-        System.out.println("  Prefix length: " + block.getDepth());
-        System.out.println("  Records:       [" + String.join(", ", keys) + "]");
+        System.out.println("\n========== BLOCK " + blockIndex + " ==========");
+        System.out.println("Storage position : " + blockFile.getBlockOffset(blockIndex) + " bytes");
+        System.out.println("Directory depth  : " + block.getDepth() + " levels");
+        System.out.println("Record occupancy : " + block.getRecordCount() + " of " + blockFactor);
+        System.out.println("Occupancy rate   : " + String.format("%.2f",(double) block.getRecordCount() / blockFactor * 100) + "%");
+        System.out.println("Stored keys      : " + String.join(" | ", keys));
+        System.out.println("==========================================");
     }
 
     private void printBlockStatistics(int occupiedBlockCount) {

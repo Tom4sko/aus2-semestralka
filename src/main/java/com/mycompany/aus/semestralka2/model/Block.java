@@ -16,13 +16,12 @@ public class Block<T extends BinaryData> {
         if (blockSizeBytes <= HEADER_SIZE) {
             throw new IllegalArgumentException("Veľkosť bloku musí byť väčšia ako hlavička.");
         }
-
         this.blockSizeBytes = blockSizeBytes;
         this.records = new ArrayList<>();
         this.usedBytes = HEADER_SIZE;
     }
 
-    // prepočet: počet záznamov v bloku -> veľkosť bloku v bajtoch
+    // počet záznamov v bloku -> veľkosť bloku v bajtoch
     public static int blockSizeFor(int blockFactor, int recordSizeBytes) {
         if (blockFactor <= 0) {
             throw new IllegalArgumentException("Blokovací faktor musí byť kladný.");
@@ -86,7 +85,6 @@ public class Block<T extends BinaryData> {
 
     public boolean canFitAll(List<Record<T>> records) {
         int requiredBytes = HEADER_SIZE;
-
         for (Record<T> record : records) {
             requiredBytes += record.getSizeInBytes();
         }
@@ -98,7 +96,6 @@ public class Block<T extends BinaryData> {
         if (!canFit(record)) {
             throw new IllegalStateException("V bloku nie je dostatok miesta.");
         }
-
         records.add(record);
         usedBytes += record.getSizeInBytes();
     }
@@ -107,7 +104,7 @@ public class Block<T extends BinaryData> {
     public boolean removeRecord(int key) {
         for (int i = 0; i < records.size(); i++) {
             Record<T> record = records.get(i);
-            if (record.getKey() == key) {
+            if (record.getKey().getKey() == key) {
                 usedBytes -= record.getSizeInBytes();
                 records.remove(i);
                 return true;
@@ -119,7 +116,6 @@ public class Block<T extends BinaryData> {
     // to bytes
     public byte[] toBytes() {
         ByteBuffer buffer = ByteBuffer.allocate(blockSizeBytes);
-
         buffer.putInt(records.size());
         buffer.putInt(depth);
 
@@ -130,11 +126,7 @@ public class Block<T extends BinaryData> {
     }
 
     // from bytes
-    public static <T extends BinaryData> Block<T> fromBytes(
-        byte[] bytes,
-        int blockSizeBytes,
-        Supplier<T> factory
-    ) {
+    public static <T extends BinaryData> Block<T> fromBytes(byte[] bytes, int blockSizeBytes, Supplier<T> factory) {
         if (bytes.length != blockSizeBytes) {
             throw new IllegalArgumentException("Neplatná veľkosť dátového bloku.");
         }
