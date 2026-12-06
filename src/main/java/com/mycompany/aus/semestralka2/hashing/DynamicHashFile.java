@@ -191,6 +191,41 @@ public class DynamicHashFile<T extends BinaryData> implements AutoCloseable {
         return (ExternalNode) current;
     }
 
+    // get all records
+    public List<T> getAll() {
+        List<T> records = new ArrayList<>();
+        Deque<TrieNode> stack = new ArrayDeque<>();
+        Set<Integer> visitedBlocks = new HashSet<>();
+        stack.push(root);
+
+        while (!stack.isEmpty()) {
+            TrieNode current = stack.pop();
+            if (current instanceof InternalNode) {
+                InternalNode internal = (InternalNode) current;
+                stack.push(internal.getRight());
+                stack.push(internal.getLeft());
+                continue;
+            }
+
+            ExternalNode external = (ExternalNode) current;
+            if (!external.hasBlock()) {
+                continue;
+            }
+
+            int blockIndex = external.getBlockIndex();
+            if (!visitedBlocks.add(blockIndex)) {
+                continue;
+            }
+
+            Block<T> block = blockFile.readBlock(blockIndex);
+            for (Record<T> record : block.getRecords()) {
+                records.add(record.getKey());
+            }
+        }
+        return records;
+    }
+
+
     // insert
     public void insert(T key) {
         if (key == null) {
