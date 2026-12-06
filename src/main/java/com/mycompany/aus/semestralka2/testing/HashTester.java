@@ -19,7 +19,6 @@ public class HashTester {
         try (DynamicHashFile<ByteArrayData> file = new DynamicHashFile<>(
             DATA_PATH, TRIE_PATH, BLOCK_FACTOR, ByteArrayData::new
         )) {
-            System.out.println("Blokovací faktor: " + file.getBlockFactor());
             System.out.println("\n========== INSERT ==========");
 
             for (int i = 1; i <= 20; i++) {
@@ -76,7 +75,7 @@ public class HashTester {
                 success = false;
             }
         }
-        System.out.println(success ? "Všetky záznamy boli úspešne nájdené." : "Kontrola nájdenia záznamov zlyhala.");
+        System.out.println(success ? "Successful" : "Kontrola nájdenia záznamov zlyhala.");
     }
 
     private void checkRecords(DynamicHashFile<ByteArrayData> file) {
@@ -104,18 +103,16 @@ public class HashTester {
                 success = false;
             }
         }
-
-        System.out.println(success ? "Všetky kontroly prešli úspešne." : "Niektoré kontroly zlyhali.");
+        System.out.println(success ? "Successful" : "Niektoré kontroly zlyhali.");
     }
 
     private void printStatistics(DynamicHashFile<ByteArrayData> file) {
         System.out.println("\n========== STATISTICS ==========");
-        System.out.println("Počet čítaní: " + file.getReadCount());
-        System.out.println("Počet zápisov: " + file.getWriteCount());
-        System.out.println("Počet blokov: " + file.getBlockCount());
-        System.out.println("Voľné bloky: " + file.getFreeBlockCount());
+        System.out.println("Number of reads: " + file.getReadCount());
+        System.out.println("Number of writes: " + file.getWriteCount());
+        System.out.println("Number of blocks: " + file.getBlockCount());
+        System.out.println("Free blocks: " + file.getFreeBlockCount());
     }
-
     private ByteArrayData generateData(int key) {
         ByteBuffer buffer = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN);
         buffer.putInt(key);

@@ -1,4 +1,3 @@
-
 package com.mycompany.aus.semestralka2.hashing;
 
 import com.mycompany.aus.semestralka2.model.Metadata;
